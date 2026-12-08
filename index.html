@@ -212,7 +212,7 @@ function setTime(t){ // t in [0,1), 0.5 = noon
   const dusk=clamp(1-Math.abs(elev-6)/14,0,1);
   scene.fog.color.copy(fogNight).lerp(fogDay,day).lerp(fogDusk,dusk*0.55*day);
   if(Math.abs(t-lastEnvT)>0.004||lastEnvT<0){lastEnvT=t;if(envRT)envRT.dispose();envRT=pmrem.fromScene(envScene,0,1,2000);scene.environment=envRT.texture;}
-  if(poolMat)poolMat.opacity=clamp(night*1.3-.2,0,.85);if(window.__ocean){__ocean.material.uniforms.sunDirection.value.copy(sunDir);}
+  if(poolMat)poolMat.opacity=clamp(night*1.3-.2,0,.85);if(window.__ocean&&__ocean.material.uniforms){__ocean.material.uniforms.sunDirection.value.copy(sunDir);}
   for(const m of nightMats)m.emissiveIntensity=m.userData.nightI*clamp(night*1.4,0,1)+(m.userData.dayI||0);
 }
 const nightMats=[];let poolMat=null;
@@ -746,7 +746,7 @@ function updHeli(dt,ix,iy){const up=keys.Space?1:0,dn=keys.KeyQ?1:0;
 
 /* ================= mahal interior ================= */
 const doorZone={id:'door',name:'Mahal ke andar chalo',x:0,z:0};const IDOOR={open:0,L:null,R:null};
-function buildInterior(){const g=new THREE.Group();scene.add(g);
+let INTG=null;function buildInterior(){const g=new THREE.Group();scene.add(g);INTG=g;
   // floor: marble with gold inlay
   const[fc,fg]=cv(1024,1024);fg.fillStyle='#f1ece2';fg.fillRect(0,0,1024,1024);for(let i=0;i<70;i++){fg.strokeStyle=`rgba(140,125,100,${Math.random()*.18})`;fg.lineWidth=Math.random()*2;fg.beginPath();let x=Math.random()*1024,y=Math.random()*1024;fg.moveTo(x,y);for(let k=0;k<7;k++){x+=(Math.random()-.5)*160;y+=(Math.random()-.5)*160;fg.lineTo(x,y)}fg.stroke()}
   fg.strokeStyle='#c9993b';fg.lineWidth=6;for(let i=0;i<=1024;i+=256){fg.beginPath();fg.moveTo(i,0);fg.lineTo(i,1024);fg.stroke();fg.beginPath();fg.moveTo(0,i);fg.lineTo(1024,i);fg.stroke()}
@@ -1005,10 +1005,10 @@ const camT=new V3();
 const hiQ=!('ontouchstart' in window||navigator.maxTouchPoints>0)&&(navigator.hardwareConcurrency||4)>=8;let lowQ=false,fpsN=0,fpsT=0,fpsChecks=0;
 if(hiQ){composer=new EffectComposer(renderer);composer.addPass(new RenderPass(scene,camera));bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.32,.45,.88);composer.addPass(bloom);composer.addPass(new OutputPass());}
 function frame(){requestAnimationFrame(frame);const rdt=clock.getDelta(),dt=Math.min(rdt,.05),t=clock.elapsedTime;
-  if(started&&fpsChecks<3&&document.visibilityState==='visible'){fpsN++;fpsT+=rdt;if(fpsT>3){const f=fpsN/fpsT;fpsN=0;fpsT=0;fpsChecks++;if(f<40&&!lowQ){lowQ=true;composer=null;sun.castShadow=false;renderer.setPixelRatio(Math.min(devicePixelRatio,.9));resize()}else if(f<40&&lowQ){renderer.setPixelRatio(.7);resize()}}}
+  if(started&&fpsChecks<3&&document.visibilityState==='visible'){fpsN++;fpsT+=rdt;if(fpsT>3){const f=fpsN/fpsT;fpsN=0;fpsT=0;fpsChecks++;if(f<40&&!lowQ){lowQ=true;composer=null;sun.castShadow=false;cheapWater();scene.fog.near=120;scene.fog.far=520;camera.far=900;camera.updateProjectionMatrix();renderer.setPixelRatio(Math.min(devicePixelRatio,.9));resize()}else if(f<40&&lowQ){renderer.setPixelRatio(.7);resize()}}}
   if(started&&!panelZone)update(dt,t);
-  if(window.__ocean)__ocean.material.uniforms.time.value+=dt*.6;
-  sMix.update(dt);if(P.sit&&!P.car&&!P.heli)sitPose();if(jMix)jMix.update(dt);if(started)updWalkers(dt);
+  if(window.__ocean&&__ocean.material.uniforms)__ocean.material.uniforms.time.value+=dt*.6;
+  sMix.update(dt);if(P.sit&&!P.car&&!P.heli)sitPose();if(jMix)jMix.update(dt);if(started){updWalkers(dt);updCull(dt)}
   for(const z of zones){const dd=Math.abs(z.x-P.pos.x)+Math.abs(z.z-P.pos.z),nr=started&&dd<34;z.lb.visible=nr;z.ring.visible=z.beam.visible=!started||dd<160;z.ring.material.opacity=.45+Math.sin(t*3)*.2;z.beam.material.opacity=.06+Math.sin(t*3)*.03}
   disp.forEach((m,i)=>m.rotation.y+=dt*.4);
   if(started){const tg=P.car?P.car.mesh.position:P.heli?heli.position:P.pos;const d=P.car?11:P.heli?26:INSIDE?Math.min(camDist,6.5):camDist,h=P.car?.25:P.heli?.3:camPitch;const fpv=camMode===1;
@@ -1024,7 +1024,11 @@ function frame(){requestAnimationFrame(frame);const rdt=clock.getDelta(),dt=Math
   setTime(started?S.t:0.735);
   const c=camera.position;sun.position.set(c.x+sunDir.x*300,sunDir.y*300+c.y,c.z+sunDir.z*300);sun.target.position.set(started?P.pos.x:c.x,0,started?P.pos.z:c.z);
   if(composer){bloom.strength=.03+night*.55;composer.render()}else renderer.render(scene,camera)}
-function begin(){started=true;S.t=savedT;$('#start').classList.add('hide');$('#helpbox').classList.add('hide');['#hud','#mapw','#mission','#keys','#pad'].forEach(s=>$(s).classList.remove('hide'));if(touchDev)$('#keys').classList.add('hide');sfx.musicMode('city');
+let CULL=[],cullT=0;function buildCull(){const ex=new Set([sky,sheru,jr,heli,sun,sun.target,window.__ocean,INTG]);traffic.forEach(t=>ex.add(t.mesh));owned.forEach(c=>ex.add(c.mesh));zones.forEach(z=>{ex.add(z.ring);ex.add(z.beam);ex.add(z.lb)});pickups.forEach(p=>ex.add(p.mesh));walkers.forEach(w=>ex.add(w.w));guards.forEach(x=>ex.add(x));if(MDOOR.grp)ex.add(MDOOR.grp);
+  CULL=[];const b=new THREE.Box3(),sp=new THREE.Sphere();for(const o of scene.children){if(ex.has(o)||o.isLight||o.isSprite||!o.visible)continue;b.setFromObject(o);if(b.isEmpty())continue;b.getBoundingSphere(sp);if(sp.radius>300)continue;CULL.push({o,c:sp.center.clone(),r:sp.radius})}}
+function updCull(dt){cullT-=dt;if(cullT>0)return;cullT=.25;const D=lowQ?230:340,c=camera.position;if(INTG)INTG.visible=INSIDE;for(const e of CULL){const d=Math.hypot(e.c.x-c.x,e.c.z-c.z)-e.r;e.o.visible=!INSIDE&&d<D}}
+function cheapWater(){const o=window.__ocean;if(!o||o.userData.cheap)return;o.userData.cheap=true;o.onBeforeRender=()=>{};o.material=new THREE.MeshStandardMaterial({color:0x0d5f7d,roughness:.12,metalness:.35,envMapIntensity:1.2})}
+function begin(){started=true;buildCull();if(!hiQ)cheapWater();S.t=savedT;$('#start').classList.add('hide');$('#helpbox').classList.add('hide');['#hud','#mapw','#mission','#keys','#pad'].forEach(s=>$(s).classList.remove('hide'));if(touchDev)$('#keys').classList.add('hide');sfx.musicMode('city');
   resize();camYaw=P.face+Math.PI;hud();blip(523,.1);setTimeout(()=>blip(784,.15),120);toast('Khush aamdeed, Sheru Bhai! 👑');canvas.tabIndex=0;canvas.focus()}
 $('#play').addEventListener('click',begin);
 $('#helpb').addEventListener('click',()=>$('#helpbox').classList.remove('hide'));$('#helpx').addEventListener('click',()=>$('#helpbox').classList.add('hide'));
